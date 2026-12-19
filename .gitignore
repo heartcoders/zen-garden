@@ -1,0 +1,7 @@
+node_modules
+dist
+dist-single
+.DS_Store
+.claude
+CLAUDE.md
+CLAUDE.local.md
