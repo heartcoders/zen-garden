@@ -52,6 +52,7 @@ export class SandAudio {
     this.gain = gain;
     this.master = master;
     this.startMusic();
+    if (this.waterOn) this.setWater(true);
   }
 
   // ------------------------------------------------------------ Musik
@@ -167,6 +168,15 @@ export class SandAudio {
     const now = ctx.currentTime;
     this.wind.gain.setTargetAtTime(0.035 + 0.025 * Math.sin(now * 0.21) + 0.012 * Math.sin(now * 0.53), now, 0.6);
 
+    if (this.waterOn) {
+      this.dropT -= dt;
+      if (this.dropT <= 0) {
+        const f = 900 + Math.random() * 700;
+        this.tone(f, f * 2.1, now, 0.06, 0.018);
+        this.dropT = 3 + Math.random() * 7;
+      }
+    }
+
     this.chirpT -= dt;
     if (this.chirpT > 0) return;
     const r = Math.random;
@@ -188,6 +198,75 @@ export class SandAudio {
       for (let k = 0; k < n; k++) this.tone(f * (1 + r() * 0.1), f * (1.25 + r() * 0.3), now + k * 0.13, 0.09, 0.02);
       this.chirpT = this.ambId === "morgen" ? 1.8 + r() * 4 : 5 + r() * 8;
     }
+  }
+
+  // ------------------------------------------------------------ Wasser
+  private water: GainNode | null = null;
+  private waterOn = false;
+  private dropT = 3;
+
+  /** Leises Plätschern, solange ein Teich im Becken ist */
+  setWater(on: boolean) {
+    this.waterOn = on;
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    if (!this.water) {
+      const len = ctx.sampleRate * 4;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      // gluckerndes Rauschen: Rauschen mit langsam schwankender Dichte
+      let ph = 0;
+      for (let i = 0; i < len; i++) {
+        ph += (2 * Math.PI * (3 + 2 * Math.sin(i / ctx.sampleRate * 1.3))) / ctx.sampleRate;
+        d[i] = (Math.random() * 2 - 1) * (0.55 + 0.45 * Math.sin(ph)) ;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 900;
+      bp.Q.value = 0.9;
+      this.water = ctx.createGain();
+      this.water.gain.value = 0;
+      src.connect(bp).connect(this.water).connect(this.master);
+      src.start();
+    }
+    this.water.gain.setTargetAtTime(on ? 0.018 : 0, ctx.currentTime, 1.2);
+  }
+
+  /** Plopp: etwas taucht ins Wasser */
+  plop(strength: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master) return;
+    const t = ctx.currentTime;
+    const s = Math.max(0.05, Math.min(1, strength));
+    const o = ctx.createOscillator();
+    o.type = "sine";
+    const f = 520 + Math.random() * 260;
+    o.frequency.setValueAtTime(f * 0.55, t);
+    o.frequency.exponentialRampToValueAtTime(f * 1.6, t + 0.07);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.12 * s, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+    o.connect(g).connect(this.master);
+    o.start(t);
+    o.stop(t + 0.18);
+    // Spritzer
+    const len = Math.floor(ctx.sampleRate * 0.25);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.18));
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = 2500;
+    const ng = ctx.createGain();
+    ng.gain.value = 0.08 * s;
+    src.connect(hp).connect(ng).connect(this.master);
+    src.start(t);
   }
 
   /** Stein trifft Stein: kurzes, hölzern-hartes Klacken */

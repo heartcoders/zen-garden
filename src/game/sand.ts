@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { MASK_SAND, MASK_OUTSIDE, MASK_ROCK, insideShape, type BasinSpec, type Obstacle } from "./basin";
+import { MASK_SAND, MASK_OUTSIDE, MASK_ROCK, MASK_POND, WATER_Y, insideShape, pondSdf, type BasinSpec, type Obstacle } from "./basin";
+import { WINDOW_LIGHT_GLSL, makeWindowLightUniforms, type WindowLightUniforms } from "./post";
 import { mulberry32, Simplex2 } from "./noise";
 
 /** Ab dieser Restabweichung gilt Sand als glatt */
@@ -110,7 +111,7 @@ export class SandField {
 
   private uniforms: Record<string, THREE.IUniform>;
 
-  constructor(spec: BasinSpec) {
+  constructor(spec: BasinSpec, light: WindowLightUniforms = makeWindowLightUniforms()) {
     this.spec = spec;
     this.rand = mulberry32(spec.seed ^ 0x5bd1e995);
     this.phaseSeed = this.rand() * 100;
@@ -132,6 +133,7 @@ export class SandField {
     this.normals = new Float32Array(n * 3);
     this.doneAttr = new Float32Array(n);
     const ao = new Float32Array(n);
+    const pondD = new Float32Array(n).fill(9);
     const hw = width / 2;
     const hd = depth / 2;
     let playable = 0;
@@ -155,6 +157,7 @@ export class SandField {
           a *= 0.6 + 0.4 * THREE.MathUtils.smoothstep(d, 0, 0.55);
         }
         ao[k] = a;
+        if (spec.pond) pondD[k] = Math.max(-3, Math.min(9, pondSdf(spec.pond, x, z)));
       }
     }
     this.playable = playable;
@@ -182,6 +185,7 @@ export class SandField {
     geo.setAttribute("normal", new THREE.BufferAttribute(this.normals, 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute("aDone", new THREE.BufferAttribute(this.doneAttr, 1).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute("aAO", new THREE.BufferAttribute(ao, 1));
+    geo.setAttribute("aPondD", new THREE.BufferAttribute(pondD, 1));
     geo.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
     this.geometry = geo;
     this.recomputeNormals(0, 0, cols - 1, rows - 1);
@@ -212,6 +216,8 @@ export class SandField {
       uTime: { value: 0 },
       uSunView: { value: new THREE.Vector3(0, 1, 0) },
       uSunW: { value: new THREE.Vector3(0.5, 0.5, -0.5) },
+      uCaustCol: { value: new THREE.Color(1, 0.9, 0.7) },
+      ...light,
     };
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.93, metalness: 0 });
     const uniforms = this.uniforms;
@@ -223,8 +229,11 @@ export class SandField {
           `#include <common>
           attribute float aDone;
           attribute float aAO;
+          attribute float aPondD;
           varying float vDone;
           varying float vAO;
+          varying float vPondD;
+          varying float vH;
           varying vec2 vXZ;`,
         )
         .replace(
@@ -232,6 +241,8 @@ export class SandField {
           `#include <begin_vertex>
           vDone = aDone;
           vAO = aAO;
+          vPondD = aPondD;
+          vH = position.y;
           vXZ = position.xz;`,
         );
       shader.fragmentShader = shader.fragmentShader
@@ -246,9 +257,26 @@ export class SandField {
           uniform float uTime;
           uniform vec3 uSunView;
           uniform vec3 uSunW;
+          uniform vec3 uCaustCol;
           varying float vDone;
           varying float vAO;
+          varying float vPondD;
+          varying float vH;
           varying vec2 vXZ;
+          ${WINDOW_LIGHT_GLSL}
+          // Wasser-Kaustiken (klassisches Iterationsmuster), 0..1
+          float caustic(vec2 p, float t) {
+            vec2 i = p;
+            float c = 1.0;
+            for (int n = 0; n < 4; n++) {
+              float tt = t * (1.0 - (3.5 / float(n + 1)));
+              i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
+              c += 1.0 / length(vec2(p.x / (sin(i.x + tt) / 0.005), p.y / (cos(i.y + tt) / 0.005)));
+            }
+            c /= 4.0;
+            c = 1.17 - pow(c, 1.4);
+            return clamp(pow(abs(c), 8.0), 0.0, 1.5);
+          }
           float zhash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float vnoise(vec2 p) {
             vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -287,6 +315,24 @@ export class SandField {
             sandCol *= mix(0.5, 1.0, sh);
           }
           sandCol *= cavity * vAO;
+          // Teich: nasser Uferstreifen, darunter Schlamm, Kies und Moos
+          float wet = 1.0 - smoothstep(0.0, 0.42, vPondD);
+          float under = 1.0 - smoothstep(-0.12, 0.06, vPondD);
+          if (wet > 0.0) {
+            sandCol = mix(sandCol, sandCol * vec3(0.66, 0.6, 0.52), wet * 0.85);
+            // unregelmäßiger Kies: zwei Größen, verschobene Zellen, wenig Kontrast
+            vec2 q = vXZ * 17.0 + vec2(vnoise(vXZ * 3.0), vnoise(vXZ * 3.0 + 5.0)) * 1.7;
+            vec2 cell = floor(q);
+            vec2 f = fract(q) - 0.5 + (vec2(zhash(cell), zhash(cell + 3.1)) - 0.5) * 0.5;
+            float pr = 0.18 + 0.2 * zhash(cell + 4.4);
+            float pebble = smoothstep(pr, pr - 0.1, length(f)) * step(0.55, zhash(cell + 9.2));
+            vec3 mud = vec3(0.30, 0.26, 0.19) * (0.75 + 0.45 * vnoise(vXZ * 5.0));
+            vec3 peb = mix(vec3(0.36, 0.34, 0.31), vec3(0.46, 0.40, 0.31), zhash(cell + 7.7)) * (0.7 + 0.3 * zhash(cell + 1.3));
+            vec3 bed = mix(mud, peb, pebble * 0.7);
+            float moss = smoothstep(0.55, 0.8, vnoise(vXZ * 1.7 + 30.0)) * smoothstep(-0.05, -0.5, vPondD);
+            bed = mix(bed, vec3(0.20, 0.27, 0.12), moss * 0.8);
+            sandCol = mix(sandCol, bed, under);
+          }
           sandCol = pow(sandCol, vec3(2.2)); // sRGB -> linear
           vec4 diffuseColor = vec4( sandCol, opacity );`,
         )
@@ -300,6 +346,7 @@ export class SandField {
             float hU = dH(dUv + vec2(0.0, dTex.y));
             vec2 g = vec2((hR - hL) / (2.0 * uWorldTexel.x), (hU - hD) / (2.0 * uWorldTexel.y));
             vec3 wn = inverseTransformDirection(normal, viewMatrix);
+            g *= 1.0 - (1.0 - smoothstep(-0.12, 0.06, vPondD));
             wn = normalize(wn + vec3(-g.x, 0.0, -g.y) * 1.5);
             normal = normalize((viewMatrix * vec4(wn, 0.0)).xyz);
           }`,
@@ -314,6 +361,13 @@ export class SandField {
             totalEmissiveRadiance += vec3(1.0, 0.96, 0.86) * glint * 1.3 * vAO;
             float pulse = 0.55 + 0.45 * sin(uTime * 7.0);
             totalEmissiveRadiance += vec3(0.05, 0.42, 0.50) * uHint * pulse * step(vDone, 0.99);
+            float uw = 1.0 - smoothstep(-0.1, 0.02, vPondD);
+            if (uw > 0.0) {
+              vec3 wp = vec3(vXZ.x, ${WATER_Y.toFixed(3)}, vXZ.y);
+              float lit = windowLight(wp);
+              float cz = caustic(vXZ * 3.2 + 40.0, uTime * 0.55) + caustic(vXZ * 5.3 - 17.0, uTime * 0.4 + 3.0) * 0.6;
+              totalEmissiveRadiance += uCaustCol * cz * (lit * 0.55 + 0.05) * uw * diffuseColor.rgb * 3.0;
+            }
           }`,
         );
     };
@@ -363,6 +417,18 @@ export class SandField {
     const j = Math.round((z + this.depth / 2) / this.dz);
     if (i < 0 || j < 0 || i >= this.cols || j >= this.rows) return false;
     return this.mask[j * this.cols + i] === MASK_SAND;
+  }
+
+  /** Liegt der Punkt über dem Teich? */
+  isPond(x: number, z: number): boolean {
+    const i = Math.round((x + this.width / 2) / this.dx);
+    const j = Math.round((z + this.depth / 2) / this.dz);
+    if (i < 0 || j < 0 || i >= this.cols || j >= this.rows) return false;
+    return this.mask[j * this.cols + i] === MASK_POND;
+  }
+
+  setCausticColor(c: THREE.Color) {
+    (this.uniforms.uCaustCol!.value as THREE.Color).copy(c);
   }
 
   // ------------------------------------------------------------------ Rechen

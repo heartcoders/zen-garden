@@ -142,6 +142,25 @@ Bei „Bewegung reduzieren“ im System sind alle Animationen aus.
   Äste im goldenen Winkel, Laubpolster, die sich leicht im Wind wiegen.
 - „Hinweis“ lässt unfertige Stellen kurz aufleuchten. Fortschritt wird in `localStorage` gespeichert.
 
+## Teich
+
+Ab Runde 2 hat etwa jedes dritte Becken einen **Mini-Teich**. Er hat einen eigenen Zufallsgenerator, darum bleiben
+Becken ohne Teich in bestehenden Spielständen unverändert. Der Teich zählt nicht zur Harkfläche.
+
+- **Form:** nierenförmiger Umriss aus Rauschen, flache Uferböschung, nasser Sandstreifen und ein paar Uferkiesel.
+  Am Grund liegen Schlamm, Kies und Moos.
+- **Wasser** (`src/game/pond.ts`): planare Spiegelung des Raums (eigener Render-Pass mit halber Auflösung,
+  auf Touch-Geräten ~⅓, mit schräger Clip-Ebene). Dazu Fresnel, Trübung nach Wassertiefe, ruhige Kräuselwellen und
+  Sonnenglitzern nur dort, wo das Fensterlicht auf das Wasser fällt.
+- **Wellen:** Höhenfeld-Simulation (96×96). Rechen, Koi, Tropfen und Sandspritzer stoßen Wellen an,
+  das Ufer wirft sie zurück.
+- **Kaustiken** tanzen auf dem Teichgrund, nur im Lichtmuster des Shoji-Gitters.
+- **Dunst:** Im volumetrischen Pass (`post.ts`) liegt über dem Wasser ein feiner Schleier, in dem die Lichtbahnen sichtbar werden.
+- **Leben:** 1–3 Koi (Kohaku, Showa, Ogon, Tancho) schwimmen mit Schwanzschlag, weichen dem Rechen aus und kommen
+  ab und zu an die Oberfläche. Dazu Seerosen, manchmal mit Blüte, und Ahornblätter, die auf den Wellen treiben.
+- **Ton:** leises Plätschern und Tropfen, „Plopp“, wenn der Rechen eintaucht.
+- Zum Testen: `?pond=1` an die URL hängen, dann hat jedes Becken einen Teich.
+
 ## Sand-Physik
 
 - **Materialtransport:** Der Rechen nimmt Sand von Hügeln auf und schiebt ihn als Wall vor sich her.
@@ -183,6 +202,7 @@ src/
     spray.ts            Sandspritzer als Partikel, die wieder im Sand landen
     stones.ts           Kiesel-Geometrie, Steintürme mit Wackeln/Umfallen/Physik
     bonsai.ts           Prozeduraler Bonsai mit Topf
+    pond.ts             Mini-Teich: Wasser-Shader, Spiegelung, Wellen, Koi, Seerosen, Blätter
     room.ts             Raum: Tatami, Shoji-Fenster, Lichtbahnen, Staub
     photos.ts           Fotoalbum (IndexedDB), Teilen/Speichern
     daytime.ts          Tageszeiten (Licht-Presets)
@@ -210,4 +230,6 @@ src/
   Stufen: ruhig > 0,85, zügig > 0,6, schnell > 0,4, darunter zu schnell
 - `stones.ts → interact`: Turm wackelt unter Ruhe 0,8, fällt unter 0,42
 - `basin.ts → generateBasin`: Größe, Hügelhöhe und Anzahl der Merkmale pro Schwierigkeit
+- `basin.ts → makePond`: Teich-Häufigkeit (`0.4`), Größe, Tiefe, Anzahl Koi/Seerosen/Blätter
+- `pond.ts → WATER_FRAG`: Spiegelstärke (`mix(F, 1.0, 0.07)`), Trübung (`depth * 10.0`), Wasserfarben `WATER_COLORS`
 - `game.ts → AUTO_FINISH_AT`, `par`: Auto-Abschluss und Zielzeit

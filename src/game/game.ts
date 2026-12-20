@@ -5,6 +5,8 @@ import { buildBasinDecor, disposeGroup, RIM_TOP, type BasinDecor } from "./world
 import { RakeModel } from "./rake";
 import { SandSpray } from "./spray";
 import { SandAudio } from "./audio";
+import { Pond } from "./pond";
+import { WATER_Y } from "./basin";
 import { loadSave, writeSave, levelSeed, type SaveData } from "./storage";
 import { Room } from "./room";
 import { PostFX } from "./post";
@@ -82,6 +84,10 @@ export class Game extends EventTarget {
   private spec!: BasinSpec;
   private sand!: SandField;
   private decor!: BasinDecor;
+  private pond: Pond | null = null;
+  private pondSun = new THREE.Color();
+  private pondAmb = new THREE.Color();
+  private pondMist = new THREE.Vector4();
   private rake = new RakeModel(DEFAULT_RAKE);
   private room!: Room;
   private post!: PostFX;
@@ -314,11 +320,23 @@ export class Game extends EventTarget {
       for (const t of this.decor.towers) t.dispose();
       disposeGroup(this.decor.group);
     }
+    if (this.pond) {
+      this.scene.remove(this.pond.group);
+      this.pond.dispose();
+      this.pond = null;
+    }
     const round = this.save.level;
     this.day = dayTimeFor(round);
     this.audio.setAmbience(this.day.id);
     this.spec = generateBasin(round, levelSeed(this.save.salt, round));
-    this.sand = new SandField(this.spec);
+    this.sand = new SandField(this.spec, this.post.light);
+    if (this.spec.pond) {
+      this.pond = new Pond(this.spec.pond, this.post.light, navigator.maxTouchPoints > 0);
+      this.pond.onSplash = (s) => this.audio.plop(s);
+      this.scene.add(this.pond.group);
+    }
+    this.audio.setWater(!!this.pond);
+    this.spray.onWater = (x, z, vol) => this.pond?.splash(x, z, Math.min(0.8, 0.15 + vol * 40), 0.035);
     this.sand.onSpray = (x, y, z, vx, vy, vz, vol) => this.spray.spawn(x, y, z, vx, vy, vz, vol);
     this.spray.clear();
     this.decor = buildBasinDecor(this.spec);
@@ -966,6 +984,15 @@ export class Game extends EventTarget {
       }
     }
     this.decor.bonsai?.update(elapsed);
+    if (this.pond) {
+      const raking = this.pointerId !== null && this.phase === "playing";
+      this.pond.rake(this.rakePos.x, this.rakePos.y, this.dir.x, this.dir.y, DEFAULT_RAKE.width, raking);
+      this.pond.update(dt, elapsed, this.rakePos.x, this.rakePos.y, raking);
+      this.pondSun.copy(this.sun.color).multiplyScalar(this.sun.intensity);
+      this.pondAmb.copy(this.hemi.color).multiplyScalar(this.hemi.intensity * 0.55);
+      this.pond.setLighting(this.day.id, this.room.sunDir, this.pondSun, this.pondAmb);
+      this.sand.setCausticColor(this.pondSun.multiplyScalar(0.3));
+    }
     this.audio.updateAmbience(dt);
     this.room.update(dt, elapsed, this.post ? this.renderer.getDrawingBufferSize(this.tmpV2).y * 0.5 * this.camera.projectionMatrix.elements[5]! : 600);
 
@@ -990,7 +1017,8 @@ export class Game extends EventTarget {
     if (this.pointerId === null || moved === 0) this.calm += (1 - this.calm) * (1 - Math.exp(-dt * 3));
     this.calmShown += (this.calm - this.calmShown) * (1 - Math.exp(-dt * 10));
 
-    const y = this.sand.heightAt(this.rakePos.x, this.rakePos.y);
+    let y = this.sand.heightAt(this.rakePos.x, this.rakePos.y);
+    if (this.pond && this.sand.isPond(this.rakePos.x, this.rakePos.y)) y = Math.max(y, WATER_Y - 0.07);
     this.rake.update(this.rakePos.x, y, this.rakePos.y, dt);
 
     this.sand.flush();
@@ -1031,6 +1059,7 @@ export class Game extends EventTarget {
     const d = this.day;
     this.beamColor.setRGB(...d.beamColor).multiplyScalar(d.beamIntensity * 3.2);
     this.yRange.set(-1.3, this.room.volTop);
+    this.pond?.renderReflection(this.renderer, this.scene, camera);
     this.post.render(this.scene, camera, {
       beamColor: this.beamColor,
       density: 0.045,
@@ -1040,6 +1069,7 @@ export class Game extends EventTarget {
       time: this.timer.getElapsed(),
       sunW: this.room.sunDir,
       yRange: this.yRange,
+      pond: this.spec.pond ? this.pondMist.set(this.spec.pond.x, this.spec.pond.z, this.spec.pond.rMax, WATER_Y) : undefined,
     });
   }
 

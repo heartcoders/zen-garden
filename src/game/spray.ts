@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { SandField } from "./sand";
+import { WATER_Y } from "./basin";
 
 const MAX = 1600;
 const GRAVITY = 14;
@@ -56,6 +57,9 @@ export class SandSpray {
     this.col.set([tone, tone * 0.9, tone * 0.74], i * 3);
   }
 
+  /** Ein Sandkorn fällt ins Wasser */
+  onWater: ((x: number, z: number, vol: number) => void) | null = null;
+
   update(dt: number, sand: SandField) {
     const p = this.pos;
     const v = this.vel;
@@ -71,9 +75,11 @@ export class SandSpray {
       p[o + 2] = p[o + 2]! + v[o + 2]! * dt;
       const x = p[o]!;
       const z = p[o + 2]!;
-      const ground = sand.isSand(x, z) ? sand.heightAt(x, z) : -1.3;
+      const pond = sand.isPond(x, z);
+      const ground = sand.isSand(x, z) ? sand.heightAt(x, z) : pond ? WATER_Y : -1.3;
       if (v[o + 1]! < 0 && p[o + 1]! <= ground) {
         if (sand.isSand(x, z)) sand.deposit(x, z, this.vol[i]!);
+        else if (pond) this.onWater?.(x, z, this.vol[i]!);
         this.remove(i);
         continue;
       }

@@ -23,7 +23,7 @@ function softDot(): THREE.CanvasTexture {
   return new THREE.CanvasTexture(c);
 }
 
-function leafTexture(): THREE.CanvasTexture {
+export function leafTexture(): THREE.CanvasTexture {
   const { c, g } = canvas(64, 64);
   g.fillStyle = "#fff";
   // Ahornblatt, vereinfacht: fünf spitze Lappen

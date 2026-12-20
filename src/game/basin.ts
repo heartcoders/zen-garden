@@ -51,6 +51,112 @@ export const MASK_SAND = 1;
 export const MASK_ROCK = 2;
 /** Schmaler Rand unter dem Rahmen: sichtbar, aber nicht spielrelevant */
 export const MASK_SKIRT = 3;
+/** Teich: Grund unter Wasser, nicht spielrelevant */
+export const MASK_POND = 4;
+
+/** Wasserspiegel des Teichs (leicht unter der Sandoberfläche) */
+export const WATER_Y = -0.07;
+/** Ab hier (Abstand zum Ufer) gehört der Sand zum Teich (nasser Uferstreifen unter den Kieseln) */
+export const POND_SHORE = 0.16;
+const POND_ANGLES = 48;
+
+export interface PondSpec {
+  x: number;
+  z: number;
+  /** Radius pro Winkel (POND_ANGLES Stützstellen, geschlossen) */
+  radii: Float32Array;
+  rMax: number;
+  /** größte Tiefe unter dem Wasserspiegel */
+  depth: number;
+  seed: number;
+  koi: number;
+  lilies: number;
+  leaves: number;
+}
+
+/** Radius des Teichs in Richtung (dx, dz), weich interpoliert */
+export function pondRadius(p: PondSpec, dx: number, dz: number): number {
+  const a = (Math.atan2(dz, dx) / (Math.PI * 2) + 1) % 1;
+  const f = a * POND_ANGLES;
+  const i = Math.floor(f) % POND_ANGLES;
+  const t = f - Math.floor(f);
+  const r0 = p.radii[(i + POND_ANGLES - 1) % POND_ANGLES]!;
+  const r1 = p.radii[i]!;
+  const r2 = p.radii[(i + 1) % POND_ANGLES]!;
+  const r3 = p.radii[(i + 2) % POND_ANGLES]!;
+  // Catmull-Rom
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return 0.5 * (2 * r1 + (-r0 + r2) * t + (2 * r0 - 5 * r1 + 4 * r2 - r3) * t2 + (-r0 + 3 * r1 - 3 * r2 + r3) * t3);
+}
+
+/** Abstand zum Ufer (näherungsweise), negativ = im Wasser */
+export function pondSdf(p: PondSpec, x: number, z: number): number {
+  const dx = x - p.x;
+  const dz = z - p.z;
+  const d = Math.hypot(dx, dz);
+  return (d - pondRadius(p, dx, dz)) * 0.92;
+}
+
+/** Höhe des Teichgrunds bei Uferabstand d (< 0 im Wasser) */
+export function pondBed(p: PondSpec, d: number): number {
+  // Uferstreifen: vom Sandniveau sanft unter den Wasserspiegel
+  if (d > 0) return (WATER_Y + 0.02) * (1 - Math.min(1, d / POND_SHORE));
+  const t = Math.min(1, -d / Math.min(0.9, p.rMax * 0.55));
+  const s = t * t * (3 - 2 * t);
+  return WATER_Y + 0.02 - (p.depth + 0.02) * s;
+}
+
+/**
+ * Teich mit eigenem Zufallsgenerator, damit Becken ohne Teich exakt so bleiben wie bisher.
+ * Ab Runde 2 in ca. 40 % der Becken.
+ */
+function makePond(level: number, seed: number, shape: BasinShape, hw: number, hd: number, cr: number): PondSpec | null {
+  const forced = typeof location !== "undefined" && /[?&]pond=1\b/.test(location.search);
+  const rand = mulberry32((seed ^ 0x7e1d5a3b) >>> 0);
+  if (!forced && (level < 2 || rand() >= 0.4)) return null;
+  const simplex = new Simplex2(rand);
+  const diff = difficulty(level);
+  const lim = Math.min(hw, hd);
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const base = Math.min(lim * 0.62, (1.25 + rand() * 0.7 + diff * 0.35) * (1 - attempt / 80));
+    if (base < 0.9) break;
+    const stretch = 0.75 + rand() * 0.5;
+    const rot = rand() * Math.PI;
+    const ox = rand() * 50;
+    const radii = new Float32Array(POND_ANGLES);
+    let rMax = 0;
+    for (let k = 0; k < POND_ANGLES; k++) {
+      const a = (k / POND_ANGLES) * Math.PI * 2;
+      // Ellipse + Nierenform aus Rauschen
+      const c = Math.cos(a - rot);
+      const sn = Math.sin(a - rot);
+      const ell = 1 / Math.sqrt(c * c / (stretch * stretch) + sn * sn);
+      const n = simplex.noise(Math.cos(a) * 0.9 + ox, Math.sin(a) * 0.9) * 0.22 + simplex.noise(Math.cos(a) * 2.1 + ox, Math.sin(a) * 2.1 + 7) * 0.08;
+      const r = base * Math.min(1.35, ell) * (1 + n);
+      radii[k] = r;
+      rMax = Math.max(rMax, r);
+    }
+    const x = (rand() * 2 - 1) * Math.max(0, hw - rMax - 1.1);
+    const z = (rand() * 2 - 1) * Math.max(0, hd - rMax - 1.1);
+    const p: PondSpec = {
+      x, z, radii, rMax,
+      depth: 0.32 + rand() * 0.18,
+      seed: Math.floor(rand() * 1e9),
+      koi: 1 + Math.floor(rand() * 3),
+      lilies: Math.floor(rand() * 3),
+      leaves: 2 + Math.floor(rand() * 4),
+    };
+    let ok = true;
+    for (let k = 0; k < POND_ANGLES && ok; k++) {
+      const a = (k / POND_ANGLES) * Math.PI * 2;
+      const r = radii[k]! + 0.85;
+      if (!insideShape(shape, x + Math.cos(a) * r, z + Math.sin(a) * r, hw, hd, cr, 0)) ok = false;
+    }
+    if (ok) return p;
+  }
+  return null;
+}
 
 export interface BasinSpec {
   level: number;
@@ -69,6 +175,8 @@ export interface BasinSpec {
   bonsai: BonsaiSpec | null;
   /** Grundflächen aller festen Hindernisse */
   obstacles: Obstacle[];
+  /** Mini-Teich (oder null) */
+  pond: PondSpec | null;
 }
 
 /** Gitterauflösung: Punkte pro Welteinheit */
@@ -124,17 +232,20 @@ export function generateBasin(level: number, seed: number): BasinSpec {
   const hw = width / 2;
   const hd = depth / 2;
   const cornerRadius = shape === "rounded" ? Math.min(hw, hd) * (0.3 + rand() * 0.35) : 0;
+  const pond = makePond(level, seed, shape, hw, hd, cornerRadius);
 
   const cols = Math.round(width * RES) + 1;
   const rows = Math.round(depth * RES) + 1;
   const n = cols * rows;
   const base = new Float32Array(n);
   const mask = new Uint8Array(n);
+  const pondDist = pond ? new Float32Array(n) : null;
 
   // --- Hindernisse: Bonsai, Kieselsteine, Steintürme -----------------------
   const obstacles: Obstacle[] = [];
   const free = (x: number, z: number, r: number, gap: number) =>
     insideShape(shape, x, z, hw, hd, cornerRadius, r + 0.9) &&
+    (!pond || pondSdf(pond, x, z) > r + gap * 0.8) &&
     obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.r + r + gap);
 
   let bonsai: BonsaiSpec | null = null;
@@ -239,9 +350,13 @@ export function generateBasin(level: number, seed: number): BasinSpec {
       const x = -hw + (i / (cols - 1)) * width;
       const k = j * cols + i;
 
+      const pd = pond ? pondSdf(pond, x, z) : 9;
+      if (pondDist) pondDist[k] = pd;
       // Maske (knapp außerhalb: Rand unter dem Rahmen, damit keine Lücke sichtbar ist)
       if (!insideShape(shape, x, z, hw, hd, cornerRadius, 0)) {
         mask[k] = insideShape(shape, x, z, hw, hd, cornerRadius, -0.2) ? MASK_SKIRT : MASK_OUTSIDE;
+      } else if (pd < POND_SHORE) {
+        mask[k] = MASK_POND;
       } else if (obstacles.some((o) => (x - o.x) ** 2 + (z - o.z) ** 2 < (o.r * 0.78) ** 2)) {
         mask[k] = MASK_ROCK;
       } else {
@@ -269,6 +384,11 @@ export function generateBasin(level: number, seed: number): BasinSpec {
           if (d > -0.3) h += 0.07 * Math.exp(-Math.max(0, d) * 5) * (1 + diff);
         }
       }
+      // Am Teich ist der Sand gesetzt und flach
+      if (pd < 1.3) {
+        const t = Math.max(0, pd - POND_SHORE) / (1.3 - POND_SHORE);
+        h *= t * t * (3 - 2 * t);
+      }
       // zum Rand hin sanft abflachen, damit nichts über die Kante quillt
       let edgeDist = 0;
       while (edgeDist < 1 && insideShape(shape, x, z, hw, hd, cornerRadius, edgeDist + 0.1)) edgeDist += 0.1;
@@ -276,6 +396,7 @@ export function generateBasin(level: number, seed: number): BasinSpec {
       h *= 0.3 + 0.7 * e * e * (3 - 2 * e);
       // unter den Steinen flach, damit keine Kanten herausschauen
       base[k] = mask[k] === MASK_ROCK ? 0 : Math.max(-0.95, Math.min(1.1, h));
+      if (mask[k] === MASK_POND) base[k] = pondBed(pond!, pd);
 
     }
   }
@@ -292,8 +413,14 @@ export function generateBasin(level: number, seed: number): BasinSpec {
   const mean = cnt ? sum / cnt : 0;
   for (let k = 0; k < n; k++) {
     if (mask[k] === MASK_ROCK) base[k] = 0;
-    else base[k] = base[k]! - mean;
+    else if (mask[k] !== MASK_POND) base[k] = base[k]! - mean;
+    // Uferstreifen schließt nahtlos an den (verschobenen) Sand an
+    else {
+      const d = pondDist![k]!;
+      const t = Math.min(1, Math.max(0, (d + 0.1) / (POND_SHORE + 0.1)));
+      base[k] = base[k]! - mean * t * t * (3 - 2 * t);
+    }
   }
 
-  return { level, seed, shape, width, depth, cornerRadius, cols, rows, base, mask, rocks, bonsai, obstacles };
+  return { level, seed, shape, width, depth, cornerRadius, cols, rows, base, mask, rocks, bonsai, obstacles, pond };
 }

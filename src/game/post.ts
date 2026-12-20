@@ -68,6 +68,7 @@ uniform vec3 uSunW;
 uniform vec2 uYRange;
 uniform float uTime;
 uniform float uDensity;
+uniform vec4 uPond;   // x, z, Radius, Wasserspiegel (Radius 0 = kein Teich)
 ${WINDOW_LIGHT_GLSL}
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
@@ -107,7 +108,15 @@ void main() {
   for (int i = 0; i < N_STEPS; i++) {
     vec3 p = ro + rd * (t0 + seg * (float(i) + jit) / float(N_STEPS));
     float haze = 0.7 + 0.3 * sin(p.x * 0.9 + uTime * 0.13) * sin(p.z * 0.7 - uTime * 0.09 + p.y);
-    acc += windowLight(p) * haze;
+    float wl = windowLight(p);
+    // Dunst über dem Teich: dichter im Fensterlicht, ganz leicht auch im Schatten
+    float mist = 0.0;
+    if (uPond.z > 0.0) {
+      float r = length(p.xz - uPond.xy);
+      mist = (1.0 - smoothstep(uPond.z * 0.55, uPond.z * 1.15, r)) * (1.0 - smoothstep(0.0, 0.55, p.y - uPond.w)) * step(uPond.w - 0.02, p.y);
+      mist *= 0.75 + 0.25 * sin(p.x * 3.1 + uTime * 0.31) * sin(p.z * 2.7 - uTime * 0.23);
+    }
+    acc += wl * haze * (1.0 + mist * 5.0) + mist * 0.12;
   }
   float phase = 0.55 + 1.1 * pow(max(dot(rd, uSunW), 0.0), 2.0);
   float vol = acc / float(N_STEPS) * seg * uDensity * phase;
@@ -193,6 +202,8 @@ export interface PostSettings {
   time: number;
   sunW: THREE.Vector3;
   yRange: THREE.Vector2;
+  /** Teich für den Dunst: x, z, Radius, Wasserspiegel (Radius 0 = keiner) */
+  pond?: THREE.Vector4;
 }
 
 /**
@@ -245,6 +256,7 @@ export class PostFX {
       uYRange: { value: new THREE.Vector2(-1.3, 9) },
       uTime: { value: 0 },
       uDensity: { value: 0.02 },
+      uPond: { value: new THREE.Vector4() },
       ...this.light,
     });
     this.copyMat = mk(COPY_FRAG, { tMap: { value: null }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: 0 } });
@@ -315,6 +327,8 @@ export class PostFX {
     (f.uYRange!.value as THREE.Vector2).copy(s.yRange);
     f.uTime!.value = s.time;
     f.uDensity!.value = s.density;
+    if (s.pond) (f.uPond!.value as THREE.Vector4).copy(s.pond);
+    else (f.uPond!.value as THREE.Vector4).set(0, 0, 0, 0);
     this.pass(this.fxMat, this.fx);
 
     // ¼: weichgezeichnete Szene für die Tiefenunschärfe
