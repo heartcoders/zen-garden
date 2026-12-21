@@ -24,6 +24,13 @@ Jeder Push auf `main` baut das Spiel über `.github/workflows/deploy.yml` und ve
 unter `https://heartcoders.github.io/zen-garden/`. Das muss einmalig im Repo eingestellt werden:
 **Settings → Pages → Source: GitHub Actions**.
 
+### Meta-Daten und Teilen
+
+Titel, Beschreibung, Open Graph und Twitter-Card sind auf Englisch (`index.html`). Dazu kommen JSON-LD (`VideoGame`),
+Favicon und Apple-Icon (`src/assets/meta/`, werden von Bun gebündelt) sowie in `public/` das Vorschaubild
+`og-image.jpg` (1200×630), App-Icons, `site.webmanifest`, `robots.txt` und `sitemap.xml`.
+`bun run build` kopiert `public/` unverändert nach `dist/`, weil Vorschaubild und Manifest feste URLs brauchen.
+
 ## Spielprinzip
 
 - Es gibt kein Ende: **Runde für Runde** wird ein neues Becken **prozedural** aus Rundennummer + Spieler‑Seed

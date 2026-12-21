@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --hot ./index.html",
-    "build": "bun build ./index.html --outdir ./dist --production",
+    "build": "rm -rf dist && bun build ./index.html --outdir ./dist --production && cp -R public/. dist/",
     "typecheck": "tsc --noEmit",
     "build:single": "bun run scripts/build-single.ts"
   },
